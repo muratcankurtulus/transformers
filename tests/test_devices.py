@@ -24,6 +24,7 @@ CORE_MODULES = (
     "tokenization",
     "pretokenize",
     "devices",
+    "sampling",
     "train_budget",
     "train_gpt",
     "generate",

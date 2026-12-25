@@ -1,5 +1,6 @@
 import argparse
 import io
+import json
 import struct
 import tempfile
 import unittest
@@ -109,6 +110,14 @@ class PackedTrainingTests(unittest.TestCase):
         last = args.output_dir / "last.pth"
         before = torch.load(last, weights_only=True)
         self.assertEqual(before["tokens_seen"], 32)
+        self.assertEqual(before["corpus_tokens"], 100)
+        self.assertEqual(before["corpus_target_tokens"], 99)
+        self.assertIn("seen_blocks_bits", before)
+        # Recompute exact unique packed targets from the deterministic sampling seed.
+        gen = torch.Generator().manual_seed(args.seed)
+        step1_blocks = set(torch.randint(12, (args.batch_size,), generator=gen).tolist())
+        step1_blocks |= set(torch.randint(12, (args.batch_size,), generator=gen).tolist())
+        self.assertEqual(before["unique_tokens_seen"], len(step1_blocks) * args.seq_len)
         self.assertEqual(before["model_config"]["tgt_vocab_size"], 260)
         args.resume, args.max_steps = last, 2
         with redirect_stdout(io.StringIO()):
@@ -116,6 +125,21 @@ class PackedTrainingTests(unittest.TestCase):
         after = torch.load(last, weights_only=True)
         self.assertEqual(after["step"], 2)
         self.assertEqual(after["tokens_seen"], 64)
+        step2_blocks = set(step1_blocks)
+        step2_blocks |= set(torch.randint(12, (args.batch_size,), generator=gen).tolist())
+        step2_blocks |= set(torch.randint(12, (args.batch_size,), generator=gen).tolist())
+        self.assertEqual(after["unique_tokens_seen"], len(step2_blocks) * args.seq_len)
+        self.assertLessEqual(after["unique_tokens_seen"], after["tokens_seen"])
+        metrics = [
+            json.loads(line) for line in (args.output_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertTrue(any("unique_tokens_seen" in entry and "corpus_tokens" in entry for entry in metrics))
+        self.assertTrue(
+            any(
+                entry.get("eval_scored_tokens") == args.batch_size * args.eval_batches * args.seq_len
+                for entry in metrics
+            )
+        )
         self.assertFalse(torch.equal(before["sampling_rng"], after["sampling_rng"]))
         self.assertTrue(
             any(
@@ -126,6 +150,24 @@ class PackedTrainingTests(unittest.TestCase):
         write_tokens(self.eval_path, list(range(90, 190)), self.tokenizer)
         with self.assertRaisesRegex(ValueError, "corpus differs"):
             train(args)
+
+    def test_legacy_checkpoint_without_seen_blocks_bits_resumes_honestly(self):
+        args = self.arguments()
+        with redirect_stdout(io.StringIO()):
+            train(args)
+        last = args.output_dir / "last.pth"
+        saved = torch.load(last, weights_only=True)
+        del saved["seen_blocks_bits"]
+        del saved["unique_tokens_seen"]
+        torch.save(saved, last)
+        args.resume, args.max_steps = last, 2
+        with redirect_stdout(io.StringIO()):
+            train(args)
+        resumed = torch.load(last, weights_only=True)
+        self.assertEqual(resumed["step"], 2)
+        self.assertEqual(resumed["tokens_seen"], 64)
+        self.assertIsNone(resumed["unique_tokens_seen"])
+        self.assertNotIn("seen_blocks_bits", resumed)
 
     def test_positional_mode_is_saved_and_reloaded_for_generation(self):
         args = self.arguments()
