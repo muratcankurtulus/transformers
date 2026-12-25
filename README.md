@@ -96,13 +96,22 @@ python src/train_gpt.py \
     --train_data ./data/train.bin \
     --eval_data ./data/eval.bin \
     --experiment_name my_gpt \
-    --epochs 50 \
+    --sampling_policy packed \
+    --max_tokens 1000000 \
     --embed_dim 384 \
     --tgt_vocab_size 8000 \
     --seq_len 256 \
     --num_layers 6 \
     --n_heads 6
 ```
+
+`train_gpt.py` packs training and validation tokens into contiguous non-overlapping blocks
+(`stride == seq_len`, with only the 1-token boundary shift needed for next-token targets) so one
+pass covers each packed target once rather than repeating interior tokens ~`seq_len` times. Use
+`--max_tokens` or `--max_steps` to cap training by a defined budget, or `--sampling_policy random`
+with `--max_tokens`/`--max_steps` for uniform random start positions. Logs report processed target
+tokens separately from unique corpus target tokens seen, and validation scores every covered
+non-overlapping target token once (excluding only the `< seq_len` trailing remainder).
 
 ### 5. Generate text
 
@@ -226,9 +235,10 @@ This reports tokens/second and peak RAM usage.
 
 ### Dataset
 
-- Memory-maps `.bin` files using numpy.memmap
-- No pre-computed index lists (O(1) memory overhead)
-- Direct indexing for sequence extraction
+- Memory-maps `.bin` files directly using `numpy.memmap` without copying the corpus into RAM
+- Defaults to non-overlapping packed blocks (`stride == seq_len`, 1-token boundary overlap for next-token targets)
+- Tracks processed target tokens separately from unique corpus target tokens seen
+- Scores each covered validation target token once per evaluation pass
 
 ## License
 
