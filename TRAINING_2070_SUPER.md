@@ -113,9 +113,11 @@ Measured throughput sets the possible training budget:
 | 2000              |         172.8 million |         345.6 million |
 
 These are arithmetic upper estimates before evaluation/checkpoint overhead, not GPU benchmark claims.
-The trainer randomly samples packed blocks with replacement. `tokens_seen` measures exposures,
-including repeated blocks, rather than distinct corpus tokens. A fixed token budget is more informative
-than the previous loader's heavily overlapping epochs.
+The trainer randomly samples packed blocks with replacement. `tokens_seen` measures training
+exposures (including repeated blocks), while `unique_tokens_seen` tracks distinct corpus target
+tokens covered across steps and resumes. Validation evaluates the first
+`min(eval_blocks, batch_size * eval_batches)` non-overlapping packed blocks once each and logs
+`eval_scored_tokens`.
 
 ## 5. Train for 36 hours
 
