@@ -29,6 +29,7 @@ CORE_MODULES = (
     "train_gpt",
     "generate",
     "benchmark",
+    "attention_benchmark",
 )
 
 # Any GPU query during import raises; then warning filters and compiler settings must be untouched.
