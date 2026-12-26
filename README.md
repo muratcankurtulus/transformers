@@ -22,7 +22,8 @@ This project implements GPT and Transformer models from scratch using PyTorch, i
   - regex
   - tqdm
   - tiktoken (optional)
-  - flash-attn (optional)
+
+Attention uses PyTorch's built-in `torch.nn.functional.scaled_dot_product_attention` (SDPA); no external `flash-attn` package is required.
 
 ## Quick Start (Recommended Pipeline)
 
@@ -224,7 +225,40 @@ python src/benchmark.py \
 
 This reports tokens/second and peak RAM usage.
 
+To verify PyTorch SDPA backend dispatch and benchmark attention against a manual reference:
+
+```bash
+PYTHONPATH=src python src/attention_benchmark.py \
+    --device cpu \
+    --dtype fp32 \
+    --batch_size 8 --n_heads 6 --seq_len 256 --head_dim 64
+```
+
+On an RTX 2070 Super (or other CUDA GPU), pass `--device cuda --dtype fp16` to verify CUDA fused-kernel dispatch (`EFFICIENT_ATTENTION` on Turing SM75, `FLASH_ATTENTION` / `CUDNN_ATTENTION` on SM80+), throughput, and peak allocated VRAM.
+
 ## Architecture Notes
+
+### Attention and SDPA Fallback Behavior
+
+- `MultiHeadAttention` calls PyTorch native `F.scaled_dot_product_attention` (no external `flash-attn` install).
+- Mask semantics: the repository's public API uses boolean masks where `True` marks blocked positions; `MultiHeadAttention` inverts them to SDPA's `True = allowed` convention.
+- Implicit causality: ordinary square GPT training, evaluation, and generation (`train_gpt.py`, `train_budget.py`, `GPT.generate`) and `Transformer.forward` leave `mask=None`, dispatching SDPA with `is_causal=True` and `attn_mask=None` without materializing an `O(seq_len^2)` mask. If a caller passes both a boolean `mask` (such as a key-padding mask) and `is_causal=True`, `MultiHeadAttention` combines both into one boolean mask before calling SDPA.
+- Dropout: `dropout_p=self.do_0.p` during training and `0.0` during evaluation.
+
+Supported SDPA backends and fallback rules:
+
+| Target / Condition                                          | Expected SDPA Backend                      | Fallback Triggers                                                                         |
+| ----------------------------------------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| CUDA SM80+ (Ampere/Ada/Hopper), FP16/BF16, `attn_mask=None` | `FLASH_ATTENTION` / `CUDNN_ATTENTION`      | Explicit mask or FP32 typically falls back to `EFFICIENT_ATTENTION`, then `MATH`          |
+| CUDA SM75 (RTX 2070 Super / Turing), FP16, `attn_mask=None` | `EFFICIENT_ATTENTION` (memory-efficient)   | FlashAttention is unsupported on SM75; falls back to `MATH` if mask/stride is unsupported |
+| CPU (PyTorch 2.5+), FP32/BF16/FP16 (`dropout_p=0`)          | `cpu_flash` (`_flash_attention_for_cpu`)   | Unsupported dtype/shape or non-zero dropout falls back to `MATH`                          |
+| Apple Silicon MPS (PyTorch 2.5+), FP16/FP32                 | `mps_math` (inference) / `math` (training) | PyTorch 2.5 MPS training SDPA uses math fallback (`O(S^2)` scores)                        |
+
+Recorded Mac measurements (Python 3.12.8, PyTorch 2.5.1, `B=8, H=6, D=64`, forward + backward; CUDA / RTX 2070 Super numbers remain pending GPU execution under TFS-20):
+
+- CPU FP32, `S=256`: manual `7.36 ms` (`278.2k tok/s`) vs SDPA implicit causal `5.40 ms` (`379.5k tok/s`, backend `cpu_flash`, max diff `7.15e-07`).
+- CPU FP32, `S=512`: manual `29.71 ms` (`137.9k tok/s`) vs SDPA implicit causal `19.11 ms` (`214.3k tok/s`, backend `cpu_flash`, max diff `7.15e-07`).
+- MPS FP16, `S=256`: manual `3.52 ms` (`582.5k tok/s`) vs SDPA implicit causal `4.52 ms` (`453.3k tok/s`, backend `math` in training / `mps_math` in inference, max diff `0.00e+00`).
 
 ### Tokenizer (BPE)
 
