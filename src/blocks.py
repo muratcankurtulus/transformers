@@ -220,11 +220,14 @@ class MultiHeadAttention(nn.Module):
         self.out_linear = nn.Linear(embed_dim, embed_dim)
 
     def forward(self, query, key, value, mask=None, is_causal=False):
-        """Attend to keys/values using an optional boolean blocked-position mask.
+        """Attend to keys/values via PyTorch SDPA with an optional boolean blocked-position mask.
 
-        True entries are excluded from attention. The mask must broadcast to
-        (batch, n_heads, query_length, key_length); causal and padding masks are
-        constructed separately by callers.
+        True entries in ``mask`` are excluded from attention (translated to SDPA's True=allowed
+        convention). The mask must broadcast to (batch, n_heads, query_length, key_length).
+        When ``mask`` is None and ``is_causal=True``, SDPA runs on its implicit causal fast path
+        without materializing an O(seq_len^2) mask. When both ``mask`` and ``is_causal=True`` are
+        supplied (e.g., key-padding plus causality), both constraints are combined before calling
+        SDPA. Attention dropout is disabled during evaluation.
         """
         if mask is not None and mask.dtype != torch.bool:
             raise TypeError("Attention mask must be boolean, with True marking blocked positions")
@@ -245,14 +248,24 @@ class MultiHeadAttention(nn.Module):
             K = self.rope(K)
 
         # This API uses True for blocked positions; PyTorch SDPA uses True for allowed positions.
-        allowed_mask = None if mask is None else ~mask
+        if mask is not None and is_causal:
+            causal_blocked = torch.triu(
+                torch.ones((Q.size(-2), K.size(-2)), dtype=torch.bool, device=query.device),
+                diagonal=1,
+            )
+            allowed_mask = ~(mask | causal_blocked)
+            sdpa_is_causal = False
+        else:
+            allowed_mask = None if mask is None else ~mask
+            sdpa_is_causal = is_causal
+
         attn_output = F.scaled_dot_product_attention(
             Q,
             K,
             V,
             attn_mask=allowed_mask,
             dropout_p=self.do_0.p if self.training else 0.0,
-            is_causal=is_causal,
+            is_causal=sdpa_is_causal,
         )
         # Concatenate heads and put through final linear layer
         attn_output = attn_output.transpose(1, 2).contiguous().view(batch_size, -1, self.embed_dim)
@@ -289,7 +302,7 @@ class GPTDecoderBlock(nn.Module):
             nn.Dropout(dropout_rate),
         )
 
-    def forward(self, x, mask):
+    def forward(self, x, mask=None):
         att = self.attention(x, x, x, mask, is_causal=mask is None)
         add_and_norm = self.norm_0(att + x)
         ffn_out = self.ffn(add_and_norm)
@@ -325,7 +338,7 @@ class GPTDecoder(nn.Module):
         self.fully_connected = nn.Linear(embed_dim, target_vocab_size)
         self.norm = nn.LayerNorm(embed_dim)
 
-    def forward(self, x, mask):
+    def forward(self, x, mask=None):
         x = self.word_embedding(x)
         if self.pos_encoding is not None:
             x = self.pos_encoding(x)
@@ -440,8 +453,8 @@ class TransformerDecoderBlock(nn.Module):
             embed_dim, expansion_factor, n_heads, False, dropout_rate=dropout_rate
         )
 
-    def forward(self, key, x, value, mask):
-        att = self.attention(x, x, x, mask)
+    def forward(self, key, x, value, mask=None):
+        att = self.attention(x, x, x, mask, is_causal=mask is None)
         query = self.do(self.norm(att + x))
         out = self.encoder_block(key, query, value)
         return out
@@ -475,7 +488,7 @@ class TransformerDecoder(nn.Module):
         self.fully_connected = nn.Linear(embed_dim, target_vocab_size)
         self.do = nn.Dropout(dropout_rate)
 
-    def forward(self, x, enc_out, mask):
+    def forward(self, x, enc_out, mask=None):
         """Return raw vocabulary logits [batch, target_length, target_vocab_size]; no softmax is applied."""
         x = self.word_embedding(x)
         if self.pos_enc is not None:

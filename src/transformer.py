@@ -108,9 +108,7 @@ class Transformer(nn.Module):
         finally:
             self.train(was_training)
 
-    def forward(self, src, tgt):
-        tgt_mask = self.make_tgt_mask(tgt)
+    def forward(self, src, tgt, tgt_mask=None):
         enc_out = self.encoder(src)
-
         out = self.decoder(tgt, enc_out, tgt_mask)
         return out
