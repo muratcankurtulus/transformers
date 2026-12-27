@@ -285,8 +285,7 @@ def evaluate_with_stats(model, criterion, eval_loader, vocab_size, device, max_b
             if max_batches is not None and batch_idx >= max_batches:
                 break
             src, tgt = src.to(device, non_blocking=True), tgt.to(device, non_blocking=True)
-            mask = model.make_tgt_mask(tgt)
-            output = model(src, mask)
+            output = model(src)
             loss = criterion(output.view(-1, vocab_size), tgt.view(-1))
             num_tokens = tgt.numel()
             total_loss += loss.item() * num_tokens
@@ -597,9 +596,8 @@ def main(
                         tgt = tgt[:remaining_sequences]
 
                 src, tgt = src.to(device, non_blocking=True), tgt.to(device, non_blocking=True)
-                mask = model.make_tgt_mask(tgt)
                 optimizer.zero_grad(set_to_none=True)  # More efficient than zero_grad()
-                output = model(src, mask)
+                output = model(src)
                 loss = criterion(output.view(-1, model_config.tgt_vocab_size), tgt.view(-1))
                 loss.backward()
                 optimizer.step()
